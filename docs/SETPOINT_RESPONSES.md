@@ -53,6 +53,7 @@ This dataset captures HVAC system responses to setpoint changes. Each episode st
 | `HeatingEquipmentStage1_RunTime` | float | Heating runtime (sec/5min) |
 | `CoolingEquipmentStage1_RunTime` | float | Cooling runtime (sec/5min) |
 | `Fan_RunTime` | float | Fan runtime (sec/5min) |
+| `hvac_active` | bool | Whether HVAC was active in first 10 min of episode |
 
 ---
 
@@ -65,6 +66,19 @@ This dataset captures HVAC system responses to setpoint changes. Each episode st
 | Train | 112,767 | 71% |
 | Val | 15,329 | 10% |
 | Test | 30,508 | 19% |
+
+### HVAC Regime
+
+Episodes are classified by whether the relevant HVAC equipment was active in the first 2 timesteps (10 minutes):
+
+| Regime | Description | Use |
+|--------|-------------|-----|
+| **HVAC-active** (`hvac_active=True`) | Equipment ran in first 10 min | Train HVAC-driven time-to-target model |
+| **Drift** (`hvac_active=False`) | No equipment activity in first 10 min | Train passive thermal drift model |
+
+The split checks the *relevant* equipment for each episode type:
+- `heat_increase` episodes check `HeatingEquipmentStage1_RunTime`
+- `cool_decrease` episodes check `CoolingEquipmentStage1_RunTime`
 
 ### Episode Duration
 
@@ -118,6 +132,10 @@ df = pd.read_parquet("data/setpoint_responses.parquet")
 heat_episodes = df[df["change_type"] == "heat_increase"]
 cool_episodes = df[df["change_type"] == "cool_decrease"]
 
+# Filter by HVAC regime
+hvac_episodes = df[df["hvac_active"] == True]
+drift_episodes = df[df["hvac_active"] == False]
+
 # Filter by split
 train = df[df["split"] == "train"]
 ```
@@ -169,6 +187,8 @@ This filtering removed ~24% of episodes and ~84% of rows compared to unfiltered 
 3. **MPC training data** - Learn system dynamics for model predictive control
 
 4. **Precooling/preheating optimization** - When to start HVAC to reach target by deadline?
+
+5. **Separate HVAC vs drift modeling** - Train dedicated models for HVAC-driven and passive thermal drift regimes using `hvac_active` column
 
 ---
 
