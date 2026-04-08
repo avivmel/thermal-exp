@@ -230,6 +230,19 @@ def create_episode_samples(df: pl.DataFrame, train_frac: float = 0.7) -> tuple[p
 
             system_running = 1 if (heat_runtime > 0 or cool_runtime > 0) else 0
 
+            # HVAC-active vs drift classification
+            # Check if the *relevant* equipment ran in the first 2 timesteps (10 min)
+            if "hvac_active" in ep.columns:
+                hvac_active = bool(first_row["hvac_active"].item())
+            else:
+                # Derive from runtime columns if hvac_active not in dataset
+                check_steps = min(2, len(ep))
+                if change_type == "heat_increase":
+                    relevant_runtime = ep["HeatingEquipmentStage1_RunTime"][:check_steps].fill_null(0).sum()
+                else:
+                    relevant_runtime = ep["CoolingEquipmentStage1_RunTime"][:check_steps].fill_null(0).sum()
+                hvac_active = bool(relevant_runtime > 0)
+
             records.append({
                 "home_id": home,
                 "episode_id": ep_id,
@@ -264,6 +277,8 @@ def create_episode_samples(df: pl.DataFrame, train_frac: float = 0.7) -> tuple[p
                 "system_running": system_running,
                 # Mode indicator
                 "is_heating": 1 if change_type == "heat_increase" else 0,
+                # HVAC regime
+                "hvac_active": hvac_active,
             })
 
     all_df = pd.DataFrame(records)
@@ -693,6 +708,77 @@ def print_results(name: str, metrics: Metrics, info: dict = None):
                 print(f"      {state}: MAE={m.mae:.1f}, Bias={m.bias:+.1f} (n={m.n_samples:,})")
 
 
+def _run_xgb_models_on_split(
+    train_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+    split_label: str,
+) -> list[tuple[str, Metrics, dict]]:
+    """Run all XGBoost models on a given train/test split and return results."""
+    results = []
+
+    sys_run = test_df["system_running"].values if "system_running" in test_df.columns else None
+
+    print(f"\n[1/5] Global XGBoost (no home info) [{split_label}]")
+    pred, info = model_global_xgb(train_df, test_df, predict_log=True)
+    metrics = compute_metrics(
+        pred, test_df["duration_min"].values,
+        test_df["change_type"].values, test_df["initial_gap"].values, sys_run
+    )
+    results.append(("Global XGB", metrics, info))
+    print_results("Global XGB", metrics, info)
+
+    print(f"\n[2/5] Global XGBoost (linear target) [{split_label}]")
+    pred, info = model_global_xgb(train_df, test_df, predict_log=False)
+    metrics = compute_metrics(
+        pred, test_df["duration_min"].values,
+        test_df["change_type"].values, test_df["initial_gap"].values, sys_run
+    )
+    results.append(("Global XGB (linear)", metrics, info))
+    print_results("Global XGB (linear)", metrics, info)
+
+    print(f"\n[3/5] Global XGBoost + Home Target Encoding [{split_label}]")
+    pred, info = model_global_xgb_home_encoded(train_df, test_df)
+    metrics = compute_metrics(
+        pred, test_df["duration_min"].values,
+        test_df["change_type"].values, test_df["initial_gap"].values, sys_run
+    )
+    results.append(("Global XGB + Home Enc", metrics, info))
+    print_results("Global XGB + Home Enc", metrics, info)
+
+    print(f"\n[4/5] Per-Home XGBoost [{split_label}]")
+    pred, info = model_per_home_xgb(train_df, test_df)
+    metrics = compute_metrics(
+        pred, test_df["duration_min"].values,
+        test_df["change_type"].values, test_df["initial_gap"].values, sys_run
+    )
+    results.append(("Per-Home XGB", metrics, info))
+    print_results("Per-Home XGB", metrics, info)
+
+    print(f"\n[5/5] Hybrid XGBoost (Global + Per-Home Residual) [{split_label}]")
+    pred, info = model_hybrid_xgb(train_df, test_df)
+    metrics = compute_metrics(
+        pred, test_df["duration_min"].values,
+        test_df["change_type"].values, test_df["initial_gap"].values, sys_run
+    )
+    results.append(("Hybrid XGB", metrics, info))
+    print_results("Hybrid XGB", metrics, info)
+
+    return results
+
+
+def _print_xgb_summary_table(label: str, results: list[tuple[str, Metrics, dict]]) -> None:
+    """Print a summary table for a set of XGBoost results."""
+    print()
+    print("=" * 85)
+    print(f"SUMMARY: {label} (minutes)")
+    print("=" * 85)
+    print(f"{'Model':<25} {'MAE':>8} {'RMSE':>8} {'Median':>8} {'P90':>8} {'Bias':>8}")
+    print("-" * 85)
+    for name, m, _ in results:
+        print(f"{name:<25} {m.mae:>8.1f} {m.rmse:>8.1f} {m.median_ae:>8.1f} {m.p90:>8.1f} {m.bias:>+8.1f}")
+    print("=" * 85)
+
+
 def main():
     print("=" * 70)
     print("XGBoost Baselines for Time-to-Target Prediction")
@@ -703,88 +789,79 @@ def main():
     df = load_data()
     train_df, test_df = create_episode_samples(df, train_frac=0.7)
 
+    # -- Combined (all episodes) -----------------------------------------------
     print()
-    print("Running XGBoost models...")
+    print("Running XGBoost models (ALL episodes)...")
     print("-" * 70)
+    combined_results = _run_xgb_models_on_split(train_df, test_df, "ALL")
+    _print_xgb_summary_table("All Episodes - XGBoost Models", combined_results)
 
-    results = []
-
-    # Model 1: Global XGBoost (no home info)
-    print("\n[1/5] Global XGBoost (no home info)")
-    pred, info = model_global_xgb(train_df, test_df, predict_log=True)
-    metrics = compute_metrics(
-        pred, test_df["duration_min"].values,
-        test_df["change_type"].values, test_df["initial_gap"].values,
-        test_df["system_running"].values
-    )
-    results.append(("Global XGB", metrics, info))
-    print_results("Global XGB", metrics, info)
-
-    # Model 2: Global XGBoost (linear target)
-    print("\n[2/5] Global XGBoost (linear target)")
-    pred, info = model_global_xgb(train_df, test_df, predict_log=False)
-    metrics = compute_metrics(
-        pred, test_df["duration_min"].values,
-        test_df["change_type"].values, test_df["initial_gap"].values,
-        test_df["system_running"].values
-    )
-    results.append(("Global XGB (linear)", metrics, info))
-    print_results("Global XGB (linear)", metrics, info)
-
-    # Model 3: Global XGBoost with home encoding
-    print("\n[3/5] Global XGBoost + Home Target Encoding")
-    pred, info = model_global_xgb_home_encoded(train_df, test_df)
-    metrics = compute_metrics(
-        pred, test_df["duration_min"].values,
-        test_df["change_type"].values, test_df["initial_gap"].values,
-        test_df["system_running"].values
-    )
-    results.append(("Global XGB + Home Enc", metrics, info))
-    print_results("Global XGB + Home Enc", metrics, info)
-
-    # Model 4: Per-Home XGBoost
-    print("\n[4/5] Per-Home XGBoost")
-    pred, info = model_per_home_xgb(train_df, test_df)
-    metrics = compute_metrics(
-        pred, test_df["duration_min"].values,
-        test_df["change_type"].values, test_df["initial_gap"].values,
-        test_df["system_running"].values
-    )
-    results.append(("Per-Home XGB", metrics, info))
-    print_results("Per-Home XGB", metrics, info)
-
-    # Model 5: Hybrid (Global + per-home residual)
-    print("\n[5/5] Hybrid XGBoost (Global + Per-Home Residual)")
-    pred, info = model_hybrid_xgb(train_df, test_df)
-    metrics = compute_metrics(
-        pred, test_df["duration_min"].values,
-        test_df["change_type"].values, test_df["initial_gap"].values,
-        test_df["system_running"].values
-    )
-    results.append(("Hybrid XGB", metrics, info))
-    print_results("Hybrid XGB", metrics, info)
-
-    # Summary table
-    print()
-    print("=" * 85)
-    print("SUMMARY: XGBoost Models (minutes)")
-    print("=" * 85)
-    print(f"{'Model':<25} {'MAE':>8} {'RMSE':>8} {'Median':>8} {'P90':>8} {'Bias':>8}")
-    print("-" * 85)
-    for name, m, _ in results:
-        print(f"{name:<25} {m.mae:>8.1f} {m.rmse:>8.1f} {m.median_ae:>8.1f} {m.p90:>8.1f} {m.bias:>+8.1f}")
-
-    # Compare to best linear model (20.2 min from Hierarchical+Enhanced)
+    # Compare to best linear model
     print()
     print("Comparison to best linear model (Hierarchical+Enhanced: 20.2 min MAE):")
     baseline_mae = 20.2
-    for name, m, _ in results:
+    for name, m, _ in combined_results:
         pct = 100 * (baseline_mae - m.mae) / baseline_mae
         direction = "better" if pct > 0 else "worse"
         print(f"  {name}: {abs(pct):.1f}% {direction} (MAE: {m.mae:.1f} min)")
 
+    # -- HVAC-active split ------------------------------------------------------
+    if "hvac_active" in train_df.columns:
+        train_hvac = train_df[train_df["hvac_active"]].copy()
+        test_hvac = test_df[test_df["hvac_active"]].copy()
+        train_drift = train_df[~train_df["hvac_active"]].copy()
+        test_drift = test_df[~test_df["hvac_active"]].copy()
+
+        n_train_hvac = len(train_hvac)
+        n_test_hvac = len(test_hvac)
+        n_train_drift = len(train_drift)
+        n_test_drift = len(test_drift)
+
+        print()
+        print("#" * 70)
+        print(f"HVAC-ACTIVE episodes: train={n_train_hvac:,}, test={n_test_hvac:,}")
+        print("#" * 70)
+
+        if n_train_hvac >= 10 and n_test_hvac >= 10:
+            hvac_results = _run_xgb_models_on_split(train_hvac, test_hvac, "HVAC-ACTIVE")
+            _print_xgb_summary_table("HVAC-Active Episodes - XGBoost", hvac_results)
+        else:
+            print("  Skipping: not enough HVAC-active episodes.")
+            hvac_results = []
+
+        print()
+        print("#" * 70)
+        print(f"DRIFT episodes: train={n_train_drift:,}, test={n_test_drift:,}")
+        print("#" * 70)
+
+        if n_train_drift >= 10 and n_test_drift >= 10:
+            drift_results = _run_xgb_models_on_split(train_drift, test_drift, "DRIFT")
+            _print_xgb_summary_table("Drift Episodes - XGBoost", drift_results)
+        else:
+            print("  Skipping: not enough drift episodes.")
+            drift_results = []
+
+        # -- Cross-comparison ---------------------------------------------------
+        if hvac_results and drift_results:
+            print()
+            print("=" * 85)
+            print("COMPARISON: HVAC-Active vs Drift (best model = Hybrid XGB)")
+            print("=" * 85)
+            best_combined = combined_results[-1][1].mae
+            best_hvac = hvac_results[-1][1].mae
+            best_drift = drift_results[-1][1].mae
+            print(f"  Combined (all):   MAE = {best_combined:.1f} min")
+            print(f"  HVAC-active only: MAE = {best_hvac:.1f} min")
+            print(f"  Drift only:       MAE = {best_drift:.1f} min")
+            # Weighted reconstruction
+            total_test = n_test_hvac + n_test_drift
+            if total_test > 0:
+                weighted_mae = (best_hvac * n_test_hvac + best_drift * n_test_drift) / total_test
+                pct = 100 * (best_combined - weighted_mae) / best_combined
+                print(f"  Weighted (split): MAE = {weighted_mae:.1f} min ({pct:+.1f}% vs combined)")
+            print("=" * 85)
+
     print()
-    print("=" * 85)
 
 
 if __name__ == "__main__":

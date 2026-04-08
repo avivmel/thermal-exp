@@ -239,6 +239,25 @@ Filtering episodes >4 hours (equipment failures, vacation mode) reduces MAE by ~
 
 8. **Cold-start still hard** - system not running: ~30 min MAE vs ~16 min when running
 
+9. **HVAC-active vs drift split** - Episodes are now classified by HVAC state (`hvac_active` column). Separate models can be trained for HVAC-driven episodes (equipment running) and drift episodes (passive thermal change), since these are fundamentally different physical processes with 3.6x difference in prediction error
+
+---
+
+## HVAC-Active vs Drift Split
+
+Episodes are classified into two regimes based on whether the relevant HVAC equipment was active in the first 2 timesteps (10 minutes):
+
+- **HVAC-active**: Equipment was running — temperature change is driven by HVAC system capacity
+- **Drift**: Equipment was off — temperature change is driven by passive thermal dynamics (outdoor temp, envelope quality, solar gains)
+
+Both `run_improved_baselines.py` and `run_xgboost_baselines.py` now train and evaluate separate models for each regime, in addition to the combined model. This enables:
+
+1. **Better predictions** — dedicated models for each physical process
+2. **MPC planning** — "will drift reach the target?" vs "how long will HVAC take?"
+3. **Lazy HVAC** — skip turning on equipment when passive drift will suffice
+
+See `docs/SETPOINT_RESPONSES.md` for the `hvac_active` column definition.
+
 ---
 
 ## Scripts
@@ -248,8 +267,10 @@ Filtering episodes >4 hours (equipment failures, vacation mode) reduces MAE by ~
 python scripts/run_time_to_target.py
 
 # Improved models (log-duration, hierarchical, enhanced features)
+# Now includes HVAC-active vs drift split training
 python scripts/run_improved_baselines.py
 
 # Gradient boosting models
+# Now includes HVAC-active vs drift split training
 python scripts/run_xgboost_baselines.py
 ```

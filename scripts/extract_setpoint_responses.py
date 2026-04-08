@@ -164,6 +164,22 @@ def extract_setpoint_responses(
 
         # Only keep episodes that reached target (clean data)
         if episode_rows and reached_target:
+            # Determine if HVAC was active at episode start
+            # Check first 2 timesteps (10 min) for relevant equipment activity
+            if change_type == "heat_increase":
+                runtime_col = "HeatingEquipmentStage1_RunTime"
+            else:
+                runtime_col = "CoolingEquipmentStage1_RunTime"
+
+            early_rows = episode_rows[:min(2, len(episode_rows))]
+            early_runtime = sum(
+                (row.get(runtime_col, 0) or 0) for row in early_rows
+            )
+            hvac_active = early_runtime > 0
+
+            for row in episode_rows:
+                row["hvac_active"] = hvac_active
+
             episodes.append(pd.DataFrame(episode_rows))
 
         # Move past this episode
@@ -239,6 +255,9 @@ def main(test_mode: bool = False, n_homes: int = 10):
         print(f"  Episodes: {result['episode_id'].nunique():,}")
         print(f"  By type: {result.groupby('change_type').episode_id.nunique().to_dict()}")
         print(f"  By split: {result.groupby('split').episode_id.nunique().to_dict()}")
+        if "hvac_active" in result.columns:
+            hvac_counts = result.groupby("hvac_active").episode_id.nunique().to_dict()
+            print(f"  By HVAC state: {{True: 'active', False: 'drift'}} -> {hvac_counts}")
     else:
         print("No episodes found!")
 

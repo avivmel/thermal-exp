@@ -61,6 +61,7 @@ Develop a smart thermostat system that reduces peak electricity demand while mai
 5. **Home target encoding works** - encoding home_id as mean log-duration (with shrinkage) is very effective
 6. **Hybrid approach is best** - global GBM + per-home residual correction beats per-home models
 7. **Cold-start still hard** - system not running: ~30 min MAE vs ~16 min when running
+8. **HVAC-active vs drift split** - Episodes classified by HVAC state; separate models trained for each regime
 
 ### Learned Coefficients (Hierarchical Linear Model)
 
@@ -173,6 +174,17 @@ See `docs/SETPOINT_RESPONSES.md` for details.
 - `0.0` for float variables
 - `-9999` for HVAC_Mode
 - Empty string for Schedule/Event
+
+## HVAC-Active vs Drift Split
+
+Episodes are split into two regimes based on whether the relevant HVAC equipment ran in the first 10 minutes:
+
+- **HVAC-active** (`hvac_active=True`): Equipment was running. Duration depends on equipment capacity, insulation, outdoor conditions.
+- **Drift** (`hvac_active=False`): Equipment was off. Temperature changes passively toward outdoor conditions.
+
+Separate models are trained for each regime in `run_improved_baselines.py` and `run_xgboost_baselines.py`. The `hvac_active` column is added during episode extraction in `extract_setpoint_responses.py`.
+
+**MPC value**: Enables "lazy HVAC" — check if passive drift will reach the target before turning on equipment.
 
 ## Next Steps
 
